@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>21 King</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Source+Sans+3:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/app.css" />
+</head>
+<body>
+  <div class="felt">
+    <header class="hero">
+      <p class="brand">21 King</p>
+      <p class="tag">Set the table, deal the cards, read the odds</p>
+      <nav class="app-tabs" role="tablist" aria-label="App sections">
+        <button type="button" class="app-tab active" role="tab" id="tab-calc" aria-controls="view-calc" aria-selected="true" data-view="calc">Calculator</button>
+        <button type="button" class="app-tab" role="tab" id="tab-strategy" aria-controls="view-strategy" aria-selected="false" data-view="strategy">Strategy</button>
+      </nav>
+    </header>
+
+    <div id="view-calc" class="view" role="tabpanel" aria-labelledby="tab-calc">
+    <main class="flow">
+      <!-- 1. Rules -->
+      <details class="step panel rules-step">
+        <summary>
+          <span class="step-num">1</span>
+          <span>
+            <strong>Table rules</strong>
+            <em id="rules-summary-text">6 decks · H17 · 3:2</em>
+          </span>
+        </summary>
+        <form id="rules-form" class="rules-form">
+          <div class="rules-grid">
+            <div class="rule-soft17">
+              <label class="check"><input type="checkbox" name="hit_soft_17" /> Dealer hits soft 17</label>
+              <p class="hint">Soft 17 is Ace+6 (or any 17 with an Ace as 11). <strong>S17</strong> = dealer stands; <strong>H17</strong> = dealer must hit.</p>
+            </div>
+            <label class="check"><input type="checkbox" name="double_after_split" /> Double after split</label>
+            <label class="check"><input type="checkbox" name="surrender_allowed" /> Surrender allowed</label>
+            <label class="check"><input type="checkbox" name="split_aces_one_card" /> One card only on split aces</label>
+            <label class="check"><input type="checkbox" name="blackjack_pays_3_to_2" /> Blackjack pays 3:2</label>
+            <div class="field inline">
+              <label for="max_splits">Max split hands</label>
+              <input id="max_splits" name="max_splits" type="number" min="2" max="4" value="4" />
+            </div>
+            <div class="field inline">
+              <label for="decks">Default decks</label>
+              <input id="decks" name="decks" type="number" min="1" max="20" value="6" />
+            </div>
+          </div>
+          <p class="hint">Default decks seeds both dealer shoes when you change it or save rules. Each dealer can override decks and remaining counts below.</p>
+          <div class="rules-actions">
+            <button type="submit" id="save-rules">Save rules</button>
+            <p class="status" id="rules-status" role="status"></p>
+          </div>
+        </form>
+      </details>
+
+      <!-- 2. Deal -->
+      <section class="step panel deal-step" aria-labelledby="deal-heading">
+        <div class="step-head">
+          <span class="step-num">2</span>
+          <div>
+            <h2 id="deal-heading">Cards &amp; shoe</h2>
+            <p>Each dealer has their own shoe (before the deal). Player EV uses Dealer A’s shoe. Dealt cards are removed automatically for the maths.</p>
+          </div>
+        </div>
+
+        <div class="deal-grid">
+          <div class="deal-block">
+            <h3>Player hand</h3>
+            <div class="hand-cards" id="player-cards"></div>
+            <p class="hand-total" id="hand-total">—</p>
+            <div class="rank-grid" id="player-rank-grid" aria-label="Add player card"></div>
+            <div class="row-btns">
+              <button type="button" class="secondary" id="undo-player">Undo</button>
+              <button type="button" class="secondary" id="clear-player">Clear</button>
+            </div>
+          </div>
+
+          <div class="deal-block">
+            <h3>Dealer A</h3>
+            <p class="mini-label">Upcard</p>
+            <div class="hand-cards single" id="dealer-a-card"></div>
+            <div class="rank-grid" id="dealer-a-grid" role="radiogroup" aria-label="Dealer A upcard"></div>
+            <div class="dealer-shoe" data-shoe="a">
+              <div class="field inline shoe-decks">
+                <label for="decks-a">Decks</label>
+                <input id="decks-a" type="number" min="1" max="20" value="6" />
+              </div>
+              <div class="shoe-head">
+                <h4>Shoe remaining</h4>
+                <span class="shoe-total" id="shoe-total-a">312 cards</span>
+                <label class="check">
+                  <input type="checkbox" id="custom-shoe-a" />
+                  Customise
+                </label>
+                <button type="button" class="text-btn" id="reset-shoe-a">Reset</button>
+              </div>
+              <div class="shoe-grid" id="shoe-grid-a"></div>
+            </div>
+            <label class="check compare-check">
+              <input type="checkbox" id="compare-enabled" />
+              Compare a second dealer
+            </label>
+          </div>
+
+          <div class="deal-block dealer-b-block" id="dealer-b-block" hidden>
+            <h3>Dealer B</h3>
+            <p class="mini-label">Upcard</p>
+            <div class="hand-cards single" id="dealer-b-card"></div>
+            <div class="rank-grid" id="dealer-b-grid" role="radiogroup" aria-label="Dealer B upcard"></div>
+            <div class="dealer-shoe" data-shoe="b">
+              <div class="field inline shoe-decks">
+                <label for="decks-b">Decks</label>
+                <input id="decks-b" type="number" min="1" max="20" value="6" />
+              </div>
+              <div class="shoe-head">
+                <h4>Shoe remaining</h4>
+                <span class="shoe-total" id="shoe-total-b">312 cards</span>
+                <label class="check">
+                  <input type="checkbox" id="custom-shoe-b" />
+                  Customise
+                </label>
+                <button type="button" class="text-btn" id="reset-shoe-b">Reset</button>
+              </div>
+              <div class="shoe-grid" id="shoe-grid-b"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Outcomes -->
+      <section class="step panel outcomes-step" aria-labelledby="outcomes-heading">
+        <div class="step-head">
+          <span class="step-num">3</span>
+          <div>
+            <h2 id="outcomes-heading">Outcomes</h2>
+            <p>Pick a play on the left; dealer finish odds on the right.</p>
+          </div>
+        </div>
+
+        <div class="outcomes-split">
+          <div class="outcome-pane">
+            <h3>Player by play</h3>
+            <div class="action-btns" id="action-btns"></div>
+            <p class="pane-meta" id="player-meta">Add at least two player cards.</p>
+            <div class="bars" id="player-bars"></div>
+          </div>
+          <div class="outcome-pane">
+            <h3>Dealer finishes</h3>
+            <p class="pane-meta" id="dealer-meta">Set an upcard to see odds.</p>
+            <div class="legend" id="dealer-legend" hidden>
+              <span class="swatch a"></span> A
+              <span class="swatch b"></span> B
+            </div>
+            <div class="summary" id="dealer-summary"></div>
+            <div class="bars" id="dealer-bars"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Money -->
+      <section class="step panel money-step" aria-labelledby="money-heading">
+        <div class="step-head">
+          <span class="step-num">4</span>
+          <div>
+            <h2 id="money-heading">Expected return</h2>
+            <p>EV for the selected play, scaled to your stake.</p>
+          </div>
+        </div>
+
+        <div class="money-row">
+          <div class="field">
+            <label for="bet">Bet (£)</label>
+            <input id="bet" type="number" min="0.01" step="1" value="10" />
+          </div>
+          <div class="money-stat">
+            <span class="money-label">Play</span>
+            <span class="money-value" id="money-action">—</span>
+          </div>
+          <div class="money-stat">
+            <span class="money-label">EV</span>
+            <span class="money-value" id="money-ev">—</span>
+          </div>
+          <div class="money-stat">
+            <span class="money-label">Expected £</span>
+            <span class="money-value" id="money-pounds">—</span>
+          </div>
+          <div class="money-stat">
+            <span class="money-label">RTP</span>
+            <span class="money-value" id="money-rtp">—</span>
+          </div>
+        </div>
+        <p class="hint" id="money-note">RTP = (stake + expected profit) / stake. Double/split stake is already in the unit EV.</p>
+      </section>
+    </main>
+    </div>
+
+    <div id="view-strategy" class="view" role="tabpanel" aria-labelledby="tab-strategy" hidden>
+      <section class="step panel strategy-step">
+        <div class="step-head">
+          <span class="step-num">S</span>
+          <div>
+            <h2 id="strategy-heading">Basic strategy</h2>
+            <p>Precomputed EV colour map and best play on a fresh shoe for the selected ruleset.</p>
+          </div>
+        </div>
+
+        <div class="strategy-toolbar">
+          <div class="field inline">
+            <label for="strategy-rules">Saved ruleset</label>
+            <select id="strategy-rules"></select>
+          </div>
+          <label class="check">
+            <input type="checkbox" id="strategy-overlay" checked />
+            Best-play overlay
+          </label>
+          <div class="field inline">
+            <label for="strategy-bet">Example stake (£)</label>
+            <input id="strategy-bet" type="number" min="0.01" step="1" value="10" />
+          </div>
+          <button type="button" class="secondary" id="strategy-build" style="flex:0">Resume build</button>
+          <div class="strategy-edge" id="strategy-edge">
+            <span class="edge-label">House edge</span>
+            <span class="edge-value" id="strategy-house-edge">—</span>
+          </div>
+        </div>
+
+        <details class="strategy-settings" open>
+          <summary><strong>Table settings for next chart</strong></summary>
+          <form id="strategy-rules-form" class="rules-form strategy-rules-form">
+            <div class="field inline">
+              <label for="strategy-name">Ruleset name</label>
+              <input id="strategy-name" name="name" type="text" required pattern="[a-z0-9][a-z0-9-]*" placeholder="e.g. 6d-h17-das" />
+            </div>
+            <p class="hint">Lowercase letters, numbers, and hyphens. Saving creates or updates this ruleset in the database.</p>
+            <div class="rules-grid">
+              <div class="rule-soft17">
+                <label class="check"><input type="checkbox" name="hit_soft_17" /> Dealer hits soft 17</label>
+                <p class="hint"><strong>S17</strong> = stand on soft 17 · <strong>H17</strong> = hit soft 17</p>
+              </div>
+              <label class="check"><input type="checkbox" name="double_after_split" checked /> Double after split</label>
+              <label class="check"><input type="checkbox" name="surrender_allowed" /> Surrender allowed</label>
+              <label class="check"><input type="checkbox" name="split_aces_one_card" checked /> One card only on split aces</label>
+              <label class="check"><input type="checkbox" name="blackjack_pays_3_to_2" checked /> Blackjack pays 3:2</label>
+              <div class="field inline">
+                <label for="strategy-max_splits">Max split hands</label>
+                <input id="strategy-max_splits" name="max_splits" type="number" min="2" max="4" value="4" />
+              </div>
+              <div class="field inline">
+                <label for="strategy-decks">Decks</label>
+                <input id="strategy-decks" name="decks" type="number" min="1" max="20" value="4" />
+              </div>
+            </div>
+            <div class="rules-actions">
+              <button type="button" class="secondary" id="strategy-save-rules">Save rules only</button>
+              <button type="submit" id="strategy-queue">Save &amp; queue build</button>
+              <p class="status" id="strategy-rules-status" role="status"></p>
+            </div>
+          </form>
+        </details>
+
+        <p class="strategy-job" id="strategy-job" hidden></p>
+        <p class="strategy-rules-blurb" id="strategy-rules-blurb"></p>
+
+        <div class="strategy-legend">
+          <span class="ev-scale-label">Player EV</span>
+          <div class="ev-scale" aria-hidden="true"></div>
+          <span class="ev-scale-neg">−</span>
+          <span class="ev-scale-pos">+</span>
+          <span class="play-key">Cell % = expected return on stake · hover for £ example · S/H/D/P/R = best play</span>
+        </div>
+
+        <div id="strategy-charts" class="strategy-charts">
+          <p class="hint" id="strategy-status">Loading chart…</p>
+        </div>
+      </section>
+    </div>
+  </div>
+  <script src="/static/js/app.js" type="module"></script>
+  <script src="/static/js/strategy.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+.idea/
+*.exe
+*.test
+*.out
+/bin/
+.env
+.DS_Store
+data/strategy/jobs/
