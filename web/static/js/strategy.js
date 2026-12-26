@@ -206,12 +206,12 @@ function showJob(snap) {
     (m.error ? ` · ${m.error}` : "");
 }
 
-async function refreshCatalog() {
+async function refreshCatalog(selectName) {
   const res = await fetch("/api/strategy/catalog");
   if (!res.ok) throw new Error("failed to load rulesets");
   const data = await res.json();
   catalog = data.rulesets || [];
-  const prev = els.rulesSelect.value;
+  const prefer = selectName || els.rulesSelect.value;
   els.rulesSelect.innerHTML = "";
   for (const entry of catalog) {
     const opt = document.createElement("option");
@@ -219,8 +219,8 @@ async function refreshCatalog() {
     opt.textContent = catalogLabel(entry);
     els.rulesSelect.appendChild(opt);
   }
-  if (prev && catalog.some((e) => e.name === prev)) {
-    els.rulesSelect.value = prev;
+  if (prefer && catalog.some((e) => e.name === prefer)) {
+    els.rulesSelect.value = prefer;
   }
   return catalog;
 }
@@ -275,7 +275,7 @@ function startPoll(name) {
   stopPoll();
   pollTimer = setInterval(async () => {
     const snap = await refreshJob(name);
-    await refreshCatalog();
+    await refreshCatalog(name);
     if (!snap) return;
     if (snap.meta?.status === "completed") {
       stopPoll();
@@ -300,11 +300,20 @@ async function saveRulesOnly() {
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "save failed");
   els.rulesStatus.textContent = "Rules saved.";
-  await refreshCatalog();
-  els.rulesSelect.value = body.name;
+  await refreshCatalog(body.name);
 }
 
 async function queueBuild(rulesBody) {
+  // Persist first so the dropdown updates even if the build cannot start yet.
+  const saveRes = await fetch("/api/rules", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(rulesBody),
+  });
+  const saved = await saveRes.json();
+  if (!saveRes.ok) throw new Error(saved.error || "save failed");
+  await refreshCatalog(rulesBody.name);
+
   const res = await fetch("/api/strategy/jobs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -312,10 +321,17 @@ async function queueBuild(rulesBody) {
   });
   const snap = await res.json();
   if (!res.ok) throw new Error(snap.error || "failed to start job");
-  await refreshCatalog();
-  els.rulesSelect.value = rulesBody.name;
+
+  await refreshCatalog(rulesBody.name);
   showJob(snap);
-  if (snap.meta?.status === "completed") {
+
+  if (snap.queued === false && snap.error) {
+    els.rulesStatus.textContent = `Rules saved. Build not started: ${snap.error}`;
+    els.charts.innerHTML = `<p class="hint">Ruleset <strong>${rulesBody.name}</strong> is in the list. ${snap.error}</p>`;
+    return;
+  }
+
+  if (snap.meta?.status === "completed" || snap.has_chart) {
     await loadChart(rulesBody.name);
   } else {
     els.charts.innerHTML = `<p class="hint">Building ${rulesBody.name} in the background — progress is saved after every cell.</p>`;
@@ -333,8 +349,13 @@ async function buildOrResume(name) {
     });
     const snap = await res.json();
     if (!res.ok) throw new Error(snap.error || "failed to start job");
+    await refreshCatalog(name);
     showJob(snap);
-    if (snap.meta?.status === "completed") {
+    if (snap.queued === false && snap.error) {
+      els.charts.innerHTML = `<p class="hint">${snap.error}</p>`;
+      return;
+    }
+    if (snap.meta?.status === "completed" || snap.has_chart) {
       await loadChart(name);
     } else {
       els.charts.innerHTML = `<p class="hint">Resuming build…</p>`;

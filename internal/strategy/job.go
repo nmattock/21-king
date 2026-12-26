@@ -155,6 +155,18 @@ func resetJobProgress(dir string) error {
 			_ = os.RemoveAll(filepath.Join(p, e.Name()))
 		}
 	}
+	// Recreate chart subdirs — RemoveAll deletes hard/soft/pairs folders.
+	for _, sub := range []string{
+		filepath.Join(dir, "cache"),
+		filepath.Join(dir, "chart", "hard"),
+		filepath.Join(dir, "chart", "soft"),
+		filepath.Join(dir, "chart", "pairs"),
+		filepath.Join(dir, "edge"),
+	} {
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -233,6 +245,9 @@ func sanitizeLabel(s string) string {
 }
 
 func writeJSONAtomic(path string, v any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err

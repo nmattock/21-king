@@ -3,6 +3,7 @@ package player
 import (
 	"math"
 	"testing"
+	"time"
 )
 
 func TestStandTwentyVsSix(t *testing.T) {
@@ -88,6 +89,7 @@ func TestPostSplit21IsNotBlackjack(t *testing.T) {
 		Decks:       2,
 		HitSoft17:   true,
 		Action:      "split",
+		ExactSplit:  true,
 		Rules: Rules{
 			DoubleAfterSplit:  true,
 			SplitAcesOneCard:  true,
@@ -120,6 +122,7 @@ func TestResplitChangesEV(t *testing.T) {
 		Decks:       2,
 		HitSoft17:   true,
 		Action:      "split",
+		ExactSplit:  true,
 		Rules:       noResplit,
 	})
 	if err != nil {
@@ -131,6 +134,7 @@ func TestResplitChangesEV(t *testing.T) {
 		Decks:       2,
 		HitSoft17:   true,
 		Action:      "split",
+		ExactSplit:  true,
 		Rules:       withResplit,
 	})
 	if err != nil {
@@ -166,5 +170,56 @@ func TestHitBetterThanStandSometimes(t *testing.T) {
 	}
 	if !(hit.EV.Decimal > stand.EV.Decimal) {
 		t.Fatalf("hit 4 vs 6 should beat stand: hit=%v stand=%v", hit.EV.Decimal, stand.EV.Decimal)
+	}
+}
+
+func TestSplitIndependentApproxFast(t *testing.T) {
+	cfg := Config{
+		PlayerCards: []int{3, 3},
+		Upcard:      8,
+		Decks:       6,
+		HitSoft17:   false,
+		Action:      "split",
+		Rules: Rules{
+			DoubleAfterSplit:  true,
+			SplitAcesOneCard:  true,
+			BlackjackPays3to2: true,
+			MaxSplits:         4,
+		},
+	}
+	start := time.Now()
+	res, err := Evaluate(cfg)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.SplitApprox {
+		t.Fatal("default split should be approximate")
+	}
+	if elapsed > 300*time.Millisecond {
+		t.Fatalf("approx split 3,3 vs 8 too slow: %s", elapsed)
+	}
+}
+
+func TestSplitExactFlag(t *testing.T) {
+	res, err := Evaluate(Config{
+		PlayerCards: []int{8, 8},
+		Upcard:      6,
+		Decks:       1,
+		HitSoft17:   false,
+		Action:      "split",
+		ExactSplit:  true,
+		Rules: Rules{
+			DoubleAfterSplit:  true,
+			SplitAcesOneCard:  true,
+			BlackjackPays3to2: true,
+			MaxSplits:         2,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SplitApprox {
+		t.Fatal("ExactSplit should not mark approx")
 	}
 }

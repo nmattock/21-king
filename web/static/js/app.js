@@ -107,6 +107,33 @@ function shoeCardTotal(shoe) {
   return Object.values(shoe.counts).reduce((a, b) => a + b, 0);
 }
 
+/** Ranks already on the table for this dealer’s shoe (player + that upcard). */
+function dealtByRank(which) {
+  const dealt = {};
+  for (let r = 1; r <= 10; r++) dealt[r] = 0;
+  for (const c of state.playerCards) {
+    const rank = typeof c === "number" ? c : c.rank;
+    dealt[rank]++;
+  }
+  const up = which === "b" ? state.dealerB : state.dealerA;
+  if (up) {
+    const rank = typeof up === "number" ? up : up.rank;
+    dealt[rank]++;
+  }
+  return dealt;
+}
+
+/** Remaining after dealt cards. shoe.counts stays “before the deal” for the API. */
+function remainingCount(shoe, which, rank) {
+  return shoe.counts[rank] - dealtByRank(which)[rank];
+}
+
+function remainingTotal(shoe, which) {
+  let n = 0;
+  for (let r = 1; r <= 10; r++) n += remainingCount(shoe, which, r);
+  return n;
+}
+
 function countsPayload(shoe) {
   const out = {};
   for (let r = 1; r <= 10; r++) out[String(r)] = shoe.counts[r];
@@ -124,6 +151,7 @@ const state = {
   lastActions: null,
   lastDealer: { a: null, b: null },
   bet: 10,
+  selectedOutcome: null,
 };
 
 const els = {
@@ -153,6 +181,7 @@ const els = {
   actionBtns: document.getElementById("action-btns"),
   playerMeta: document.getElementById("player-meta"),
   playerBars: document.getElementById("player-bars"),
+  playerPathDetail: document.getElementById("player-path-detail"),
   dealerMeta: document.getElementById("dealer-meta"),
   dealerLegend: document.getElementById("dealer-legend"),
   dealerSummary: document.getElementById("dealer-summary"),
@@ -207,6 +236,8 @@ function updateRulesSummary() {
   ];
   if (f.surrender_allowed.checked) bits.push("surrender");
   if (f.double_after_split.checked) bits.push("DAS");
+  if (f.exact_split?.checked) bits.push("exact split");
+  else bits.push("fast split");
   els.rulesSummary.textContent = bits.join(" · ");
 }
 
@@ -284,28 +315,40 @@ function buildRadioGrid(container, selectedRank, onPick) {
 function renderShoeGrid(which) {
   const shoe = getShoe(which);
   const ui = shoeEls(which);
+  const dealt = dealtByRank(which);
   ui.decks.value = String(shoe.decks);
   ui.custom.checked = shoe.custom;
-  ui.total.textContent = `${shoeCardTotal(shoe)} cards`;
+  const remTotal = remainingTotal(shoe, which);
+  ui.total.textContent = `${remTotal} left`;
+  ui.total.title = `${shoeCardTotal(shoe)} before deal · ${Object.values(dealt).reduce((a, b) => a + b, 0)} dealt`;
   ui.grid.innerHTML = "";
   for (const r of RANKS) {
     const wrap = document.createElement("label");
     wrap.className = "shoe-rank";
-    const max = maxFor(shoe.decks, r.value);
+    const packMax = maxFor(shoe.decks, r.value);
+    const rem = remainingCount(shoe, which, r.value);
+    const remMax = Math.max(0, packMax - dealt[r.value]);
+    const short = rem < 0;
     wrap.innerHTML = `
       <span class="${r.red ? "red" : ""}">${r.label}</span>
-      <input type="number" min="0" max="${max}" value="${shoe.counts[r.value]}" />
+      <input type="number" min="0" max="${remMax}" value="${Math.max(0, rem)}" ${short ? 'class="short"' : ""} />
     `;
     const input = wrap.querySelector("input");
+    if (short) {
+      input.title = `Dealt ${dealt[r.value]} but only ${shoe.counts[r.value]} in pack — odds will fail until you raise the count or change cards.`;
+    } else {
+      input.title = `${dealt[r.value]} dealt · ${shoe.counts[r.value]} before deal`;
+    }
     input.addEventListener("change", () => {
       let n = Number(input.value);
       if (!Number.isFinite(n)) n = 0;
-      n = Math.max(0, Math.min(max, Math.trunc(n)));
+      n = Math.max(0, Math.min(remMax, Math.trunc(n)));
       input.value = String(n);
-      shoe.counts[r.value] = n;
+      // User edits remaining; store before-deal = remaining + dealt.
+      shoe.counts[r.value] = n + dealt[r.value];
       shoe.custom = true;
       ui.custom.checked = true;
-      ui.total.textContent = `${shoeCardTotal(shoe)} cards`;
+      ui.total.textContent = `${remainingTotal(shoe, which)} left`;
       scheduleCalc();
     });
     ui.grid.appendChild(wrap);
@@ -349,6 +392,7 @@ function renderActionButtons(entries) {
     btn.addEventListener("click", () => {
       if (!available) return;
       state.selectedAction = a.id;
+      state.selectedOutcome = null;
       renderActionButtons(state.lastActions);
       renderPlayerOutcomes();
       renderMoney();
@@ -357,12 +401,41 @@ function renderActionButtons(entries) {
   }
 }
 
-function renderBars(container, outcomes, order, comparing, otherOutcomes) {
+function renderPathDetail(label, share, examples) {
+  const el = els.playerPathDetail;
+  if (!el) return;
+  el.hidden = false;
+  const list = examples?.length
+    ? `<ol class="path-list">${examples.map((ex) => {
+        const cards = (ex.labels || []).join(" · ");
+        const p = ex.probability?.decimal ?? 0;
+        const ofBucket = share > 0 ? (p / share) * 100 : 0;
+        return `<li><span class="path-cards">${cards}</span><span class="path-pct">${pct(p)} <em>(${ofBucket.toFixed(0)}% of ${label})</em></span></li>`;
+      }).join("")}</ol>`
+    : `<p class="hint">No example hands tracked for this bucket.</p>`;
+  el.innerHTML = `
+    <div class="path-detail-head">
+      <strong>${label}</strong>
+      <span>${pct(share)} of finishes</span>
+    </div>
+    <p class="path-detail-sub">Ways ≥2% of this finish (tap another row to switch)</p>
+    ${list}
+  `;
+}
+
+function clearPathDetail() {
+  if (!els.playerPathDetail) return;
+  els.playerPathDetail.hidden = true;
+  els.playerPathDetail.innerHTML = "";
+}
+
+function renderBars(container, outcomes, order, comparing, otherOutcomes, examples) {
   container.innerHTML = "";
   container.classList.toggle("compare", !!comparing);
   for (const o of order) {
     const pa = outcomes[o.key].decimal;
-    const row = document.createElement("div");
+    const row = document.createElement("button");
+    row.type = "button";
     row.className = "bar-row " + o.cls;
     if (comparing && otherOutcomes) {
       const pb = otherOutcomes[o.key].decimal;
@@ -385,6 +458,25 @@ function renderBars(container, outcomes, order, comparing, otherOutcomes) {
         <div class="bar-track"><div class="bar-fill a" style="width:0%"></div></div>
         <span>${pct(pa)}</span>
       `;
+      if (examples) {
+        row.classList.add("tappable");
+        if (state.selectedOutcome === o.key) row.classList.add("selected");
+        row.setAttribute("aria-pressed", String(state.selectedOutcome === o.key));
+        row.addEventListener("click", () => {
+          if (state.selectedOutcome === o.key) {
+            state.selectedOutcome = null;
+            clearPathDetail();
+            for (const r of container.querySelectorAll(".bar-row.selected")) r.classList.remove("selected");
+            return;
+          }
+          state.selectedOutcome = o.key;
+          for (const r of container.querySelectorAll(".bar-row")) {
+            r.classList.toggle("selected", r === row);
+            r.setAttribute("aria-pressed", String(r === row));
+          }
+          renderPathDetail(o.label, pa, examples[o.key]);
+        });
+      }
       container.appendChild(row);
       requestAnimationFrame(() => {
         row.querySelector(".bar-fill.a").style.width = `${Math.min(pa * 100, 100)}%`;
@@ -396,17 +488,42 @@ function renderBars(container, outcomes, order, comparing, otherOutcomes) {
 function renderPlayerOutcomes() {
   const entry = (state.lastActions || []).find((e) => e.action === state.selectedAction);
   els.playerBars.innerHTML = "";
+  clearPathDetail();
   if (!entry?.available || !entry.result) {
     els.playerMeta.textContent = entry?.error || "Add at least two player cards.";
+    state.selectedOutcome = null;
     return;
   }
   const r = entry.result;
-  els.playerMeta.textContent = `${r.action} vs dealer ${rankLabel(state.dealerA.rank)} · finish distribution`;
+  let meta = `${r.action} vs dealer ${rankLabel(state.dealerA.rank)} · tap a finish row for top hands`;
+  if (r.split_approx) meta += " · fast split (fixed shoe ×2)";
+  els.playerMeta.textContent = meta;
   if (r.action === "surrender") {
     els.playerBars.innerHTML = `<p class="hint">Surrender ends the hand at −0.5 units.</p>`;
+    state.selectedOutcome = null;
     return;
   }
-  renderBars(els.playerBars, r.outcomes, PLAYER_OUTCOMES, false);
+  const examples = r.outcome_examples || {};
+  renderBars(els.playerBars, r.outcomes, PLAYER_OUTCOMES, false, null, examples);
+  if (state.selectedOutcome && examples) {
+    const o = PLAYER_OUTCOMES.find((x) => x.key === state.selectedOutcome);
+    if (o && (r.outcomes[o.key]?.decimal ?? 0) > 0) {
+      const row = [...els.playerBars.querySelectorAll(".bar-row")].find((el) =>
+        el.classList.contains("selected") || el.textContent.startsWith(o.label)
+      );
+      // Re-select after render
+      state.selectedOutcome = o.key;
+      for (const el of els.playerBars.querySelectorAll(".bar-row")) {
+        const label = el.querySelector("span")?.textContent;
+        const on = label === o.label;
+        el.classList.toggle("selected", on);
+        el.setAttribute("aria-pressed", String(on));
+      }
+      renderPathDetail(o.label, r.outcomes[o.key].decimal, examples[o.key]);
+    } else {
+      state.selectedOutcome = null;
+    }
+  }
 }
 
 function renderDealerOutcomes() {
@@ -500,6 +617,7 @@ async function fetchPlayerActions() {
     hit_soft_17: els.rulesForm.hit_soft_17.checked,
     counts: countsPayload(state.shoeA),
     rules: rulesPayload(),
+    exact_split: !!els.rulesForm.exact_split?.checked,
   };
   const res = await fetch("/api/player/actions", {
     method: "POST",
@@ -642,27 +760,32 @@ els.rulesForm.addEventListener("submit", (e) => {
 buildAddGrid(els.playerGrid, (v) => {
   state.playerCards.push(makeCard(v));
   renderPlayerHand();
+  renderAllShoes();
   scheduleCalc();
 });
 buildRadioGrid(els.dealerAGrid, state.dealerA.rank, (v) => {
   state.dealerA = makeCard(v);
   renderDealerCard("a");
+  renderShoeGrid("a");
   scheduleCalc();
 });
 buildRadioGrid(els.dealerBGrid, state.dealerB.rank, (v) => {
   state.dealerB = makeCard(v);
   renderDealerCard("b");
+  renderShoeGrid("b");
   scheduleCalc();
 });
 
 document.getElementById("undo-player").addEventListener("click", () => {
   state.playerCards.pop();
   renderPlayerHand();
+  renderAllShoes();
   scheduleCalc();
 });
 document.getElementById("clear-player").addEventListener("click", () => {
   state.playerCards = [];
   renderPlayerHand();
+  renderAllShoes();
   scheduleCalc();
 });
 

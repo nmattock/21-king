@@ -56,6 +56,7 @@ func TestAceTenSplit21IsNotNatural(t *testing.T) {
 		HitSoft17:   false,
 		Counts:      map[int]int{1: 2, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 4},
 		Action:      "split",
+		ExactSplit:  true,
 		Rules: Rules{
 			DoubleAfterSplit:  false,
 			SplitAcesOneCard:  true,
@@ -113,6 +114,7 @@ func TestAceTenSplit21LosesToDealerBJ(t *testing.T) {
 		HitSoft17:   false,
 		Counts:      map[int]int{1: 3, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 4},
 		Action:      "split",
+		ExactSplit:  true,
 		Rules: Rules{
 			DoubleAfterSplit:  false,
 			BlackjackPays3to2: true,
@@ -154,6 +156,7 @@ func TestSplitAcesOneCardNoHitAndNotBJ(t *testing.T) {
 		HitSoft17:   false,
 		Counts:      map[int]int{1: 2, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 6},
 		Action:      "split",
+		ExactSplit:  true,
 		Rules: Rules{
 			SplitAcesOneCard:  true,
 			BlackjackPays3to2: true,
@@ -242,6 +245,7 @@ func TestDASIncreasesSplitEVWhenUseful(t *testing.T) {
 		HitSoft17:   true,
 		Counts:      counts,
 		Action:      "split",
+		ExactSplit:  true,
 		Rules:       off,
 	})
 	if err != nil {
@@ -254,6 +258,7 @@ func TestDASIncreasesSplitEVWhenUseful(t *testing.T) {
 		HitSoft17:   true,
 		Counts:      counts,
 		Action:      "split",
+		ExactSplit:  true,
 		Rules:       on,
 	})
 	if err != nil {
