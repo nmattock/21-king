@@ -100,6 +100,15 @@ migrations/        SQL
 data/strategy/     published charts (jobs/ is gitignored)
 ```
 
+## Hosted app
+
+Grok Build hosting serves the static `public/` build. The calculator engine runs in the browser as WebAssembly; published strategy charts are included. Chart rebuild jobs stay on the local Go server.
+
+```bash
+./scripts/build-app.sh
+node scripts/serve-app.mjs
+```
+
 ## Still to build
 
 - More seeded rulesets beyond `4d-s17-das` (e.g. 6D H17, surrender on/off)

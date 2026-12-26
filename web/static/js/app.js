@@ -814,6 +814,7 @@ for (const input of els.rulesForm.querySelectorAll("input")) {
 
 els.bet.addEventListener("input", () => renderMoney());
 
+if (window.kingHostReady) await window.kingHostReady;
 await loadRules();
 renderPlayerHand();
 renderDealerCard("a");

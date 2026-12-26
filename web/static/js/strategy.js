@@ -369,6 +369,7 @@ async function buildOrResume(name) {
 }
 
 async function initStrategy() {
+  if (window.kingHostReady) await window.kingHostReady;
   await refreshCatalog();
   if (!catalog.length) {
     fillRulesForm({

@@ -241,7 +241,7 @@
               <label for="strategy-name">Ruleset name</label>
               <input id="strategy-name" name="name" type="text" required pattern="[a-z0-9][a-z0-9-]*" placeholder="e.g. 6d-h17-das" />
             </div>
-            <p class="hint">Lowercase letters, numbers, and hyphens. Saving creates or updates this ruleset in the database.</p>
+            <p class="hint" id="strategy-save-hint">Lowercase letters, numbers, and hyphens. Saving creates or updates this ruleset in the database.</p>
             <div class="rules-grid">
               <div class="rule-soft17">
                 <label class="check"><input type="checkbox" name="hit_soft_17" /> Dealer hits soft 17</label>
@@ -285,6 +285,7 @@
       </section>
     </div>
   </div>
+  <script src="/static/js/hosted.js"></script>
   <script src="/static/js/app.js" type="module"></script>
   <script src="/static/js/strategy.js" type="module"></script>
 </body>
