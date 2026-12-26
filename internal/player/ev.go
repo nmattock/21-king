@@ -3,6 +3,7 @@ package player
 import (
 	"fmt"
 	"math/big"
+	"sort"
 
 	"21-king/internal/cards"
 	"21-king/internal/dealer"
@@ -50,6 +51,10 @@ type Config struct {
 	Counts      map[int]int // shoe before dealing this hand; nil → full decks
 	Rules       Rules
 	Action      string // stand|hit|double|surrender|split
+	// ExactSplit forces the full shoe-coupled resplit tree. When false (default),
+	// split uses a fast approximation: one hand played with fixed shoe weights
+	// (no depletion / resplits), EV doubled. Close on multi-deck shoes.
+	ExactSplit bool
 }
 
 // Fraction is an exact rational plus decimal for JSON.
@@ -79,15 +84,25 @@ type Outcomes struct {
 	Bust      Fraction `json:"bust"`
 }
 
+// PathExample is a concrete finishing hand that contributes mass to a bucket.
+type PathExample struct {
+	Cards       []int    `json:"cards"`
+	Labels      []string `json:"labels"`
+	Probability Fraction `json:"probability"`
+}
+
 // Result is EV + finish chart for one action.
 type Result struct {
-	Action    string   `json:"action"`
-	EV        Fraction `json:"ev"`
-	Outcomes  Outcomes `json:"outcomes"`
-	HandTotal int      `json:"hand_total"`
-	Soft      bool     `json:"soft"`
-	IsPair    bool     `json:"is_pair"`
-	IsBJ      bool     `json:"is_blackjack"`
+	Action          string                   `json:"action"`
+	EV              Fraction                 `json:"ev"`
+	Outcomes        Outcomes                 `json:"outcomes"`
+	OutcomeExamples map[string][]PathExample `json:"outcome_examples,omitempty"`
+	HandTotal       int                      `json:"hand_total"`
+	Soft            bool                     `json:"soft"`
+	IsPair          bool                     `json:"is_pair"`
+	IsBJ            bool                     `json:"is_blackjack"`
+	// SplitApprox is true when split used the independent-hand shortcut.
+	SplitApprox bool `json:"split_approx,omitempty"`
 }
 
 // Evaluate computes EV and finish distribution for one action.
@@ -139,18 +154,22 @@ func Evaluate(cfg Config) (Result, error) {
 	}
 
 	eng := &engine{
-		dealer:  dealerMasses,
-		bjPay:   bjPay,
-		rules:   cfg.Rules,
-		upcard:  cfg.Upcard,
-		hitSoft: cfg.HitSoft17,
-		memo:    map[string]memoVal{},
-		splitMemo: map[string]memoVal{},
+		dealer:     dealerMasses,
+		bjPay:      bjPay,
+		rules:      cfg.Rules,
+		upcard:     cfg.Upcard,
+		hitSoft:    cfg.HitSoft17,
+		exactSplit: cfg.ExactSplit,
+		// Path examples make deep hit/split trees expensive; skip on split.
+		trackPaths: cfg.Action != "split",
+		memo:       map[string]memoVal{},
+		splitMemo:  map[string]memoVal{},
 	}
 
 	var (
-		ev   *big.Rat
-		dist dist
+		ev          *big.Rat
+		dist        dist
+		splitApprox bool
 	)
 
 	switch cfg.Action {
@@ -186,18 +205,21 @@ func Evaluate(cfg Config) (Result, error) {
 			return Result{}, fmt.Errorf("split only on first two cards")
 		}
 		ev, dist = eng.split(drawShoe, hand.Cards[0])
+		splitApprox = !cfg.ExactSplit
 	default:
 		return Result{}, fmt.Errorf("unknown action %q", cfg.Action)
 	}
 
 	return Result{
-		Action:    cfg.Action,
-		EV:        fromRat(ev),
-		Outcomes:  dist.toOutcomes(),
-		HandTotal: hand.Total,
-		Soft:      hand.Soft > 0,
-		IsPair:    hand.IsPair(),
-		IsBJ:      hand.IsNatural(false),
+		Action:          cfg.Action,
+		EV:              fromRat(ev),
+		Outcomes:        dist.toOutcomes(),
+		OutcomeExamples: dist.toExamples(),
+		HandTotal:       hand.Total,
+		Soft:            hand.Soft > 0,
+		IsPair:          hand.IsPair(),
+		IsBJ:            hand.IsNatural(false),
+		SplitApprox:     splitApprox,
 	}, nil
 }
 
@@ -244,9 +266,25 @@ func (h pHand) Add(rank int) pHand {
 	}
 }
 
-type dist struct {
-	m [numBuckets]*big.Rat
+type finishPath struct {
+	Cards  []int
+	Weight *big.Rat
 }
+
+type dist struct {
+	m         [numBuckets]*big.Rat
+	paths     [numBuckets]map[string]*finishPath
+	skipPaths bool // when true, only outcome masses are tracked
+}
+
+// minPathShare is the minimum fraction of a finish bucket a hand must contribute
+// to be listed in outcome_examples (2% of ways to that total).
+const minPathShareNum = 2
+const minPathShareDen = 100
+
+// maxTrackedPaths caps candidates per bucket while searching (more than enough
+// for any set of ≥2% paths, which is at most 50).
+const maxTrackedPaths = 64
 
 func emptyDist() dist {
 	d := dist{}
@@ -256,18 +294,89 @@ func emptyDist() dist {
 	return d
 }
 
-func (d *dist) add(bucket int, w *big.Rat) {
+func cardsKey(cards []int) string {
+	b := make([]byte, 0, len(cards)*3)
+	for i, c := range cards {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = append(b, byte('0'+c/10), byte('0'+c%10))
+	}
+	return string(b)
+}
+
+func (d *dist) notePath(bucket int, w *big.Rat, cards []int) {
+	if w == nil || w.Sign() <= 0 || len(cards) == 0 {
+		return
+	}
+	key := cardsKey(cards)
+	if d.paths[bucket] == nil {
+		d.paths[bucket] = map[string]*finishPath{}
+	}
+	if p, ok := d.paths[bucket][key]; ok {
+		p.Weight.Add(p.Weight, w)
+	} else {
+		d.paths[bucket][key] = &finishPath{
+			Cards:  append([]int(nil), cards...),
+			Weight: new(big.Rat).Set(w),
+		}
+	}
+	d.trimPaths(bucket)
+}
+
+func (d *dist) trimPaths(bucket int) {
+	m := d.paths[bucket]
+	if len(m) <= maxTrackedPaths {
+		return
+	}
+	list := make([]finishPath, 0, len(m))
+	for _, p := range m {
+		list = append(list, finishPath{Cards: p.Cards, Weight: p.Weight})
+	}
+	sort.Slice(list, func(a, b int) bool {
+		return list[a].Weight.Cmp(list[b].Weight) > 0
+	})
+	next := make(map[string]*finishPath, maxTrackedPaths)
+	for _, p := range list[:maxTrackedPaths] {
+		next[cardsKey(p.Cards)] = &finishPath{
+			Cards:  p.Cards,
+			Weight: p.Weight,
+		}
+	}
+	d.paths[bucket] = next
+}
+
+func (d *dist) add(bucket int, w *big.Rat, cards []int) {
 	d.m[bucket].Add(d.m[bucket], w)
+	if d.skipPaths {
+		return
+	}
+	d.notePath(bucket, w, cards)
 }
 
 func (d *dist) addDist(other dist, w *big.Rat) {
 	for i := range d.m {
-		if other.m[i].Sign() == 0 {
+		if other.m[i].Sign() != 0 {
+			term := new(big.Rat).Mul(other.m[i], w)
+			d.m[i].Add(d.m[i], term)
+		}
+		if d.skipPaths {
 			continue
 		}
-		term := new(big.Rat).Mul(other.m[i], w)
-		d.m[i].Add(d.m[i], term)
+		for _, p := range other.paths[i] {
+			d.notePath(i, new(big.Rat).Mul(p.Weight, w), p.Cards)
+		}
 	}
+}
+
+func rankLabel(r int) string {
+	if r == 1 {
+		return "A"
+	}
+	if r == 10 {
+		return "T"
+	}
+	return fmt.Sprintf("%d", r)
 }
 
 func (d dist) toOutcomes() Outcomes {
@@ -281,6 +390,53 @@ func (d dist) toOutcomes() Outcomes {
 		Blackjack: fromRat(d.m[BucketBJ]),
 		Bust:      fromRat(d.m[BucketBust]),
 	}
+}
+
+func (d dist) toExamples() map[string][]PathExample {
+	names := [numBuckets]string{
+		BucketBelow17: "below_17",
+		Bucket17:      "seventeen",
+		Bucket18:      "eighteen",
+		Bucket19:      "nineteen",
+		Bucket20:      "twenty",
+		Bucket21:      "twenty_one",
+		BucketBJ:      "blackjack",
+		BucketBust:    "bust",
+	}
+	out := map[string][]PathExample{}
+	share := big.NewRat(minPathShareNum, minPathShareDen)
+	for b := 0; b < numBuckets; b++ {
+		if len(d.paths[b]) == 0 || d.m[b].Sign() <= 0 {
+			continue
+		}
+		thresh := new(big.Rat).Mul(d.m[b], share)
+		list := make([]finishPath, 0, len(d.paths[b]))
+		for _, p := range d.paths[b] {
+			if p.Weight.Cmp(thresh) >= 0 {
+				list = append(list, finishPath{Cards: p.Cards, Weight: p.Weight})
+			}
+		}
+		if len(list) == 0 {
+			continue
+		}
+		sort.Slice(list, func(a, b int) bool {
+			return list[a].Weight.Cmp(list[b].Weight) > 0
+		})
+		ex := make([]PathExample, 0, len(list))
+		for _, p := range list {
+			labels := make([]string, len(p.Cards))
+			for i, c := range p.Cards {
+				labels[i] = rankLabel(c)
+			}
+			ex = append(ex, PathExample{
+				Cards:       append([]int(nil), p.Cards...),
+				Labels:      labels,
+				Probability: fromRat(p.Weight),
+			})
+		}
+		out[names[b]] = ex
+	}
+	return out
 }
 
 func bucketOf(h pHand, fromSplit bool) int {
@@ -307,13 +463,21 @@ func bucketOf(h pHand, fromSplit bool) int {
 }
 
 type engine struct {
-	dealer    dealer.Masses
-	bjPay     *big.Rat
-	rules     Rules
-	upcard    int
-	hitSoft   bool
-	memo      map[string]memoVal
-	splitMemo map[string]memoVal
+	dealer     dealer.Masses
+	bjPay      *big.Rat
+	rules      Rules
+	upcard     int
+	hitSoft    bool
+	exactSplit bool
+	trackPaths bool
+	memo       map[string]memoVal
+	splitMemo  map[string]memoVal
+}
+
+func (e *engine) newDist() dist {
+	d := emptyDist()
+	d.skipPaths = !e.trackPaths
+	return d
 }
 
 type memoVal struct {
@@ -322,9 +486,9 @@ type memoVal struct {
 }
 
 func (e *engine) stand(h pHand, fromSplit bool) (*big.Rat, dist) {
-	d := emptyDist()
+	d := e.newDist()
 	one := big.NewRat(1, 1)
-	d.add(bucketOf(h, fromSplit), one)
+	d.add(bucketOf(h, fromSplit), one, h.Cards)
 	return e.payoffEV(h, fromSplit), d
 }
 
@@ -377,7 +541,7 @@ func (e *engine) hit(shoe cards.Shoe, h pHand, fromSplit bool, splitAcesOneCard 
 
 func (e *engine) drawOne(shoe cards.Shoe, h pHand, doubled bool, fromSplit bool) (*big.Rat, dist) {
 	ev := new(big.Rat)
-	out := emptyDist()
+	out := e.newDist()
 	total := shoe.Total()
 	if total == 0 {
 		sev, sd := e.stand(h, fromSplit)
@@ -398,14 +562,14 @@ func (e *engine) drawOne(shoe cards.Shoe, h pHand, doubled bool, fromSplit bool)
 			cardEV = new(big.Rat).Mul(cardEV, big.NewRat(2, 1))
 		}
 		ev.Add(ev, new(big.Rat).Mul(cardEV, w))
-		out.add(bucketOf(nh, fromSplit), w)
+		out.add(bucketOf(nh, fromSplit), w, nh.Cards)
 	}
 	return ev, out
 }
 
 func (e *engine) drawOneThenBest(shoe cards.Shoe, h pHand, fromSplit bool, splitAcesOneCard bool) (*big.Rat, dist) {
 	ev := new(big.Rat)
-	out := emptyDist()
+	out := e.newDist()
 	total := shoe.Total()
 	if total == 0 {
 		return e.stand(h, fromSplit)
@@ -422,8 +586,8 @@ func (e *engine) drawOneThenBest(shoe cards.Shoe, h pHand, fromSplit bool, split
 		var cardDist dist
 		if nh.Total > 21 {
 			cardEV = big.NewRat(-1, 1)
-			cardDist = emptyDist()
-			cardDist.add(BucketBust, big.NewRat(1, 1))
+			cardDist = e.newDist()
+			cardDist.add(BucketBust, big.NewRat(1, 1), nh.Cards)
 		} else if splitAcesOneCard {
 			cardEV, cardDist = e.stand(nh, fromSplit)
 		} else {
@@ -460,16 +624,118 @@ func (e *engine) bestAfter(shoe cards.Shoe, h pHand, fromSplit bool) (*big.Rat, 
 }
 
 func (e *engine) split(shoe cards.Shoe, rank int) (*big.Rat, dist) {
+	if !e.exactSplit {
+		return e.splitIndependent(shoe, rank)
+	}
 	maxHands := e.rules.maxSplitHands()
 	// After splitting the pair we have 2 pending one-card hands.
 	return e.resolvePending(shoe, rank, 2, 2, maxHands)
 }
 
-// resolvePending plays pending one-card split hands of `rank`.
+// splitIndependent plays one post-split hand with fixed shoe weights (no depletion
+// during the hand) and doubles EV. Ignores resplits and the other hand's cards —
+// accurate enough for multi-deck shoes, far cheaper than the exact tree.
+func (e *engine) splitIndependent(shoe cards.Shoe, rank int) (*big.Rat, dist) {
+	oneEV, oneDist := e.fixedShoeSplitHand(shoe, rank)
+	return new(big.Rat).Mul(oneEV, big.NewRat(2, 1)), oneDist
+}
+
+func (e *engine) fixedShoeSplitHand(shoe cards.Shoe, rank int) (*big.Rat, dist) {
+	h := makeHand([]int{rank})
+	acesOneCard := rank == cards.Ace && e.rules.SplitAcesOneCard
+	if acesOneCard {
+		return e.fixedShoeDrawOne(shoe, h, false, true)
+	}
+	return e.fixedShoeDrawThenBest(shoe, h, true)
+}
+
+func (e *engine) fixedShoeDrawOne(shoe cards.Shoe, h pHand, doubled, fromSplit bool) (*big.Rat, dist) {
+	ev := new(big.Rat)
+	out := e.newDist()
+	total := shoe.Total()
+	if total == 0 {
+		sev, sd := e.stand(h, fromSplit)
+		if doubled {
+			sev = new(big.Rat).Mul(sev, big.NewRat(2, 1))
+		}
+		return sev, sd
+	}
+	for rank := cards.Ace; rank <= cards.Ten; rank++ {
+		n := shoe[rank]
+		if n == 0 {
+			continue
+		}
+		w := new(big.Rat).SetFrac64(int64(n), int64(total))
+		nh := h.Add(rank)
+		cardEV := e.payoffEV(nh, fromSplit)
+		if doubled {
+			cardEV = new(big.Rat).Mul(cardEV, big.NewRat(2, 1))
+		}
+		ev.Add(ev, new(big.Rat).Mul(cardEV, w))
+		out.add(bucketOf(nh, fromSplit), w, nh.Cards)
+	}
+	return ev, out
+}
+
+func (e *engine) fixedShoeDrawThenBest(shoe cards.Shoe, h pHand, fromSplit bool) (*big.Rat, dist) {
+	ev := new(big.Rat)
+	out := e.newDist()
+	total := shoe.Total()
+	if total == 0 {
+		return e.stand(h, fromSplit)
+	}
+	for rank := cards.Ace; rank <= cards.Ten; rank++ {
+		n := shoe[rank]
+		if n == 0 {
+			continue
+		}
+		w := new(big.Rat).SetFrac64(int64(n), int64(total))
+		nh := h.Add(rank)
+		var cardEV *big.Rat
+		var cardDist dist
+		if nh.Total > 21 {
+			cardEV = big.NewRat(-1, 1)
+			cardDist = e.newDist()
+			cardDist.add(BucketBust, big.NewRat(1, 1), nh.Cards)
+		} else {
+			cardEV, cardDist = e.fixedShoeBestAfter(shoe, nh, fromSplit)
+		}
+		ev.Add(ev, new(big.Rat).Mul(cardEV, w))
+		out.addDist(cardDist, w)
+	}
+	return ev, out
+}
+
+func (e *engine) fixedShoeBestAfter(shoe cards.Shoe, h pHand, fromSplit bool) (*big.Rat, dist) {
+	// Fixed shoe ⇒ future EV depends only on total/soft/N, not draw order.
+	key := fmt.Sprintf("fx|%d|%d|%d|%v", h.Total, h.Soft, h.N, fromSplit)
+	if v, ok := e.memo[key]; ok {
+		return new(big.Rat).Set(v.ev), cloneDist(v.dist)
+	}
+
+	standEV, standDist := e.stand(h, fromSplit)
+	hitEV, hitDist := e.fixedShoeDrawThenBest(shoe, h, fromSplit)
+
+	ev, d := standEV, standDist
+	if hitEV.Cmp(standEV) > 0 {
+		ev, d = hitEV, hitDist
+	}
+	if fromSplit && e.rules.DoubleAfterSplit && h.N == 2 && h.Total <= 21 {
+		dEV, dDist := e.fixedShoeDrawOne(shoe, h, true, fromSplit)
+		if dEV.Cmp(ev) > 0 {
+			ev, d = dEV, dDist
+		}
+	}
+
+	e.memo[key] = memoVal{ev: new(big.Rat).Set(ev), dist: cloneDist(d)}
+	return ev, d
+}
+
+// resolvePending plays pending one-card split hands of `rank` (exact mode).
 // pending = hands still waiting for a second card; hands = total hands in this split family.
 func (e *engine) resolvePending(shoe cards.Shoe, rank, pending, hands, maxHands int) (*big.Rat, dist) {
 	if pending == 0 {
-		return new(big.Rat), emptyDist()
+		return new(big.Rat), e.newDist()
 	}
 
 	key := fmt.Sprintf("%v|r%d|p%d|h%d|m%d", shoe, rank, pending, hands, maxHands)
@@ -481,14 +747,14 @@ func (e *engine) resolvePending(shoe cards.Shoe, rank, pending, hands, maxHands 
 	canResplit := !acesOneCard && hands < maxHands
 
 	ev := new(big.Rat)
-	out := emptyDist()
+	out := e.newDist()
 	total := shoe.Total()
 	if total == 0 {
 		h := makeHand([]int{rank})
 		sev, sd := e.stand(h, true)
 		restEV, restDist := e.resolvePending(shoe, rank, pending-1, hands, maxHands)
 		ev := new(big.Rat).Add(sev, restEV)
-		out := emptyDist()
+		out := e.newDist()
 		if pending == 1 {
 			out.addDist(sd, big.NewRat(1, 1))
 		} else {
@@ -549,12 +815,23 @@ func (e *engine) resolvePending(shoe cards.Shoe, rank, pending, hands, maxHands 
 
 func cloneDist(d dist) dist {
 	out := emptyDist()
+	out.skipPaths = d.skipPaths
 	for i := range d.m {
 		out.m[i].Set(d.m[i])
+		if d.skipPaths || len(d.paths[i]) == 0 {
+			continue
+		}
+		out.paths[i] = make(map[string]*finishPath, len(d.paths[i]))
+		for k, p := range d.paths[i] {
+			out.paths[i][k] = &finishPath{
+				Cards:  append([]int(nil), p.Cards...),
+				Weight: new(big.Rat).Set(p.Weight),
+			}
+		}
 	}
 	return out
 }
 
 func memoKey(shoe cards.Shoe, h pHand, fromSplit bool) string {
-	return fmt.Sprintf("%v|%d|%d|%d|%v", shoe, h.Total, h.Soft, h.N, fromSplit)
+	return fmt.Sprintf("%v|%v|%v", shoe, h.Cards, fromSplit)
 }

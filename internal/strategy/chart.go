@@ -142,6 +142,7 @@ func BestCell(r rules.TableRules, cs []int, up int) (Cell, error) {
 			HitSoft17:   r.HitSoft17,
 			Rules:       pr,
 			Action:      act,
+			ExactSplit:  true, // strategy charts keep the full split tree
 		})
 		if err != nil {
 			continue

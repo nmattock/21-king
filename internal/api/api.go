@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"sync"
 
 	"21-king/internal/cards"
 	"21-king/internal/dealer"
@@ -192,6 +193,8 @@ type playerActionRequest struct {
 	Counts      map[string]int `json:"counts"`
 	Action      string         `json:"action"`
 	Rules       playerRulesIn  `json:"rules"`
+	// ExactSplit opts into the slow full split tree. Default false = fast approx.
+	ExactSplit bool `json:"exact_split"`
 }
 
 type playerRulesIn struct {
@@ -241,20 +244,26 @@ func (s *Server) handlePlayerActions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	actions := []string{"stand", "hit", "double", "surrender", "split"}
-	out := make([]actionEntry, 0, len(actions))
-	for _, a := range actions {
-		cfg := base
-		cfg.Action = a
-		res, err := player.Evaluate(cfg)
-		entry := actionEntry{Action: a, Available: err == nil}
-		if err != nil {
-			entry.Error = err.Error()
-		} else {
-			cp := res
-			entry.Result = &cp
-		}
-		out = append(out, entry)
+	out := make([]actionEntry, len(actions))
+	var wg sync.WaitGroup
+	for i, a := range actions {
+		wg.Add(1)
+		go func(i int, a string) {
+			defer wg.Done()
+			cfg := base
+			cfg.Action = a
+			res, err := player.Evaluate(cfg)
+			entry := actionEntry{Action: a, Available: err == nil}
+			if err != nil {
+				entry.Error = err.Error()
+			} else {
+				cp := res
+				entry.Result = &cp
+			}
+			out[i] = entry
+		}(i, a)
 	}
+	wg.Wait()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hand_total": baseHandMeta(body.PlayerCards),
 		"actions":    out,
@@ -286,6 +295,7 @@ func playerConfigFrom(body playerActionRequest) (player.Config, error) {
 		Decks:       body.Decks,
 		HitSoft17:   body.HitSoft17,
 		Action:      body.Action,
+		ExactSplit:  body.ExactSplit,
 		Rules: player.Rules{
 			DoubleAfterSplit:  body.Rules.DoubleAfterSplit,
 			SurrenderAllowed:  body.Rules.SurrenderAllowed,
@@ -587,15 +597,36 @@ func (s *Server) handlePostStrategyJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.Jobs == nil {
-		writeErr(w, http.StatusServiceUnavailable, "jobs not configured")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"rules_saved": true,
+			"rules":       ruleset,
+			"queued":      false,
+			"error":       "jobs not configured",
+		})
 		return
 	}
 	snap, err := s.Jobs.Start(ruleset)
 	if err != nil {
-		writeErr(w, http.StatusConflict, err.Error())
+		// Rules are already persisted — still return the new job snapshot so the UI can list it.
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"rules_saved": true,
+			"rules":       ruleset,
+			"queued":      false,
+			"error":       err.Error(),
+			"meta":        snap.Meta,
+			"percent":     snap.Percent,
+			"has_chart":   snap.HasChart,
+		})
 		return
 	}
-	writeJSON(w, http.StatusAccepted, snap)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"rules_saved": true,
+		"rules":       ruleset,
+		"queued":      true,
+		"meta":        snap.Meta,
+		"percent":     snap.Percent,
+		"has_chart":   snap.HasChart,
+	})
 }
 
 func (s *Server) resolveRulesForJob(ctx context.Context, body strategyJobRequest) (rules.TableRules, error) {

@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <title>21 King</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -41,6 +43,8 @@
             <label class="check"><input type="checkbox" name="surrender_allowed" /> Surrender allowed</label>
             <label class="check"><input type="checkbox" name="split_aces_one_card" /> One card only on split aces</label>
             <label class="check"><input type="checkbox" name="blackjack_pays_3_to_2" /> Blackjack pays 3:2</label>
+            <label class="check"><input type="checkbox" name="exact_split" /> Exact split calc (slow)</label>
+            <p class="hint">Off (default): one split hand with fixed shoe odds ×2 — fast, close on multi-deck. On: full resplit + depletion (slow).</p>
             <div class="field inline">
               <label for="max_splits">Max split hands</label>
               <input id="max_splits" name="max_splits" type="number" min="2" max="4" value="4" />
@@ -64,7 +68,7 @@
           <span class="step-num">2</span>
           <div>
             <h2 id="deal-heading">Cards &amp; shoe</h2>
-            <p>Each dealer has their own shoe (before the deal). Player EV uses Dealer A’s shoe. Dealt cards are removed automatically for the maths.</p>
+            <p>Each dealer has their own shoe. Counts below are <em>remaining after</em> the cards shown (player hand + that dealer’s upcard). Player EV uses Dealer A’s shoe.</p>
           </div>
         </div>
 
@@ -148,6 +152,7 @@
             <div class="action-btns" id="action-btns"></div>
             <p class="pane-meta" id="player-meta">Add at least two player cards.</p>
             <div class="bars" id="player-bars"></div>
+            <div class="path-detail" id="player-path-detail" hidden></div>
           </div>
           <div class="outcome-pane">
             <h3>Dealer finishes</h3>
@@ -236,7 +241,7 @@
               <label for="strategy-name">Ruleset name</label>
               <input id="strategy-name" name="name" type="text" required pattern="[a-z0-9][a-z0-9-]*" placeholder="e.g. 6d-h17-das" />
             </div>
-            <p class="hint">Lowercase letters, numbers, and hyphens. Saving creates or updates this ruleset in the database.</p>
+            <p class="hint" id="strategy-save-hint">Lowercase letters, numbers, and hyphens. Saving creates or updates this ruleset in the database.</p>
             <div class="rules-grid">
               <div class="rule-soft17">
                 <label class="check"><input type="checkbox" name="hit_soft_17" /> Dealer hits soft 17</label>
@@ -280,6 +285,7 @@
       </section>
     </div>
   </div>
+  <script src="/static/js/hosted.js"></script>
   <script src="/static/js/app.js" type="module"></script>
   <script src="/static/js/strategy.js" type="module"></script>
 </body>
