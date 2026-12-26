@@ -26,7 +26,7 @@ docker compose up -d
 DATABASE_URL='postgres://blackjack:blackjack@localhost:55432/blackjack?sslmode=disable' go run .
 ```
 
-Default listen address is `:8080` (`ADDR` overrides). Migrations under `migrations/` run automatically on startup.
+Default listen address is `:8080` (`ADDR` overrides). Migrations under `internal/store/migrations/` run automatically on startup.
 
 ### Tests
 
@@ -96,7 +96,7 @@ internal/rules/    table-rules model
 internal/store/    Postgres
 internal/api/      HTTP API
 web/               Calculator + Strategy UI
-migrations/        SQL
+internal/store/migrations/  SQL
 data/strategy/     published charts (jobs/ is gitignored)
 ```
 

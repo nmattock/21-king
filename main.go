@@ -18,7 +18,7 @@ import (
 	"21-king/internal/store"
 )
 
-//go:embed migrations/*.sql
+//go:embed internal/store/migrations/*.sql
 var migrationsFS embed.FS
 
 //go:embed web
@@ -105,7 +105,7 @@ func main() {
 }
 
 func runMigrations(ctx context.Context, st *store.Store) error {
-	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	entries, err := fs.ReadDir(migrationsFS, "internal/store/migrations")
 	if err != nil {
 		return err
 	}
@@ -117,7 +117,7 @@ func runMigrations(ctx context.Context, st *store.Store) error {
 	}
 	// ReadDir order is lexical — 001, 002, …
 	for _, name := range names {
-		sqlBytes, err := migrationsFS.ReadFile(path.Join("migrations", name))
+		sqlBytes, err := migrationsFS.ReadFile(path.Join("internal/store/migrations", name))
 		if err != nil {
 			return err
 		}
